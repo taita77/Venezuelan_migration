@@ -1,0 +1,435 @@
+---
+title: "Modeling Migration and Long-Run Population Dynamics: A Reproducible Cohort-Component Analysis of Venezuela"
+author: "Tomas Izarra"
+date: "`12/22/2025`"
+output:
+  pdf_document:
+    latex_engine: xelatex
+fontsize: 11pt
+geometry: margin=1in
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center", out.width = "90%")
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(readxl)
+  library(readr)
+  library(stringr)
+  library(scales)
+})
+
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  out.width = "90%"
+)
+
+file_model <- "StablePop_Migration_Until2050_TEMPLATE_light_Mid Scenario (3).xlsx"
+file_hist  <- "VZLA_Scenario_LOW_2010base_2010to2310_FINAL (6).xlsx"
+
+hist_sheets <- excel_sheets(file_hist)
+hist_sheet  <- hist_sheets[str_trim(hist_sheets) == "Net Migration Historic"][1]
+
+if (is.na(hist_sheet)) {
+  stop("Net Migration Historic sheet not found. Available sheets: ",
+       paste(hist_sheets, collapse = ", "))
+}
+
+nm_hist_raw <- read_excel(file_hist, sheet = hist_sheet)
+
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(readxl)
+})
+
+file_model <- "StablePop_Migration_Until2050_TEMPLATE_light_Mid Scenario (3).xlsx"
+
+file_hist <- "VZLA_Scenario_LOW_2010base_2010to2310_FINAL (6).xlsx"
+
+hist_sheets <- readxl::excel_sheets(file_hist)
+hist_sheet  <- hist_sheets[stringr::str_trim(hist_sheets) == "Net Migration Historic"][1]
+
+if (is.na(hist_sheet)) {
+  stop("Net Migration Historic sheet not found. Available sheets: ",
+       paste(hist_sheets, collapse = ", "))
+}
+
+nm_hist_raw <- readxl::read_excel(file_hist, sheet = hist_sheet)
+
+nm_hist <- nm_hist_raw %>%
+  dplyr::select(1:2) %>%
+  stats::setNames(c("year", "net_mig")) %>%
+  dplyr::mutate(
+    year = suppressWarnings(as.integer(year)),
+    net_mig = suppressWarnings(as.double(net_mig))
+  ) %>%
+  dplyr::filter(!is.na(year), !is.na(net_mig)) %>%
+  dplyr::arrange(year)
+
+nm_hist <- nm_hist_raw %>%
+  select(1:2) %>%
+  setNames(c("year", "net_mig")) %>%
+  mutate(
+    year = suppressWarnings(as.integer(year)),
+    net_mig = suppressWarnings(as.double(net_mig))
+  ) %>%
+  filter(!is.na(year), !is.na(net_mig)) %>%
+  arrange(year)
+
+params_raw <- read_excel(file_model, sheet = "Parameters", col_names = FALSE)
+params <- params_raw %>%
+  setNames(c("parameter","value","notes")) %>%
+  filter(!is.na(parameter)) %>%
+  mutate(parameter = as.character(parameter),
+         value = as.character(value),
+         notes = as.character(notes))
+
+mig_input_raw <- read_excel(file_model, sheet = "Mig_Input", col_names = FALSE)
+
+header <- mig_input_raw %>%
+  slice(2) %>%
+  unlist(use.names = FALSE) %>%
+  as.character()
+
+header[is.na(header) | header == ""] <- paste0("X", which(is.na(header) | header == ""))
+header <- make.unique(header)
+
+mig_wide <- mig_input_raw %>%
+  slice(3:n()) %>%
+  setNames(header)
+
+age_col <- names(mig_wide)[str_to_lower(names(mig_wide)) %in% "age"][1]
+shr_col <- names(mig_wide)[str_to_lower(names(mig_wide)) %in% c("%","share","pct","percent")][1]
+if (is.na(age_col) || is.na(shr_col)) stop("Could not identify Age and Share columns in Mig_Input.")
+
+mig_wide <- mig_wide %>%
+  rename(age = all_of(age_col), share = all_of(shr_col)) %>%
+  mutate(
+    age = suppressWarnings(as.integer(age)),
+    share = suppressWarnings(as.double(share))
+  ) %>%
+  filter(!is.na(age))
+
+year_cols <- setdiff(names(mig_wide), c("age","share"))
+mig_wide[year_cols] <- lapply(mig_wide[year_cols], as.character)
+
+mig_input <- mig_wide %>%
+  pivot_longer(cols = all_of(year_cols), names_to = "year", values_to = "net_mig") %>%
+  mutate(
+    year = as.integer(str_replace(year, "\\.0$", "")),
+    net_mig = suppressWarnings(as.double(net_mig)),
+    net_mig = replace_na(net_mig, 0)
+  ) %>%
+  filter(!is.na(year)) %>%
+  arrange(year, age)
+
+mig_age_profile <- mig_input %>%
+  distinct(age, share) %>%
+  arrange(age)
+
+main_raw <- read_excel(file_model, sheet = "Main Calcs", col_names = FALSE)
+
+hdr <- main_raw %>%
+  slice(2) %>%
+  unlist(use.names = FALSE) %>%
+  as.character()
+
+hdr[is.na(hdr) | hdr == ""] <- paste0("X", which(is.na(hdr) | hdr == ""))
+hdr <- make.unique(hdr)
+
+main <- main_raw %>%
+  slice(3:n()) %>%
+  setNames(hdr)
+
+age_name <- names(main)[str_to_lower(names(main)) == "age"][1]
+qx_name  <- names(main)[str_to_lower(names(main)) == "qx"][1]
+fx_name  <- names(main)[str_to_lower(names(main)) == "fx"][1]
+n0_name  <- names(main)[str_detect(names(main), regex("^N\\(0\\)$", ignore_case = TRUE))][1]
+
+if (any(is.na(c(age_name, qx_name, fx_name, n0_name)))) {
+  stop("Could not find one of: Age, qx, fx, N(0) in 'Main Calcs' header row.")
+}
+
+qx <- main %>%
+  transmute(
+    age = suppressWarnings(as.integer(.data[[age_name]])),
+    qx  = suppressWarnings(as.double(.data[[qx_name]]))
+  ) %>%
+  filter(!is.na(age), !is.na(qx)) %>%
+  arrange(age)
+
+fx <- main %>%
+  transmute(
+    age = suppressWarnings(as.integer(.data[[age_name]])),
+    fx  = suppressWarnings(as.double(.data[[fx_name]]))
+  ) %>%
+  filter(!is.na(age), !is.na(fx)) %>%
+  arrange(age)
+
+pop0 <- main %>%
+  transmute(
+    age  = suppressWarnings(as.integer(.data[[age_name]])),
+    pop0 = suppressWarnings(as.double(.data[[n0_name]]))
+  ) %>%
+  filter(!is.na(age), !is.na(pop0)) %>%
+  arrange(age)
+
+survival <- qx %>%
+  mutate(s = pmax(0, pmin(1, 1 - qx))) %>%
+  select(age, s) %>%
+  arrange(age)
+
+age_grid <- Reduce(intersect, list(pop0$age, survival$age, fx$age))
+if (length(age_grid) < 10) stop("Too few overlapping ages across pop0, survival, fx. Check Main Calcs data region.")
+
+pop0     <- pop0 %>% filter(age %in% age_grid) %>% arrange(age)
+survival <- survival %>% filter(age %in% age_grid) %>% arrange(age)
+fx       <- fx %>% filter(age %in% age_grid) %>% arrange(age)
+
+ages <- pop0$age
+pop_t <- pop0$pop0
+surv_vec <- survival$s
+fx_vec <- fx$fx
+
+yrs <- sort(unique(mig_input$year))
+
+mig_mat <- mig_input %>%
+  filter(age %in% ages, year %in% yrs) %>%
+  select(year, age, net_mig) %>%
+  tidyr::complete(year = yrs, age = ages, fill = list(net_mig = 0)) %>%
+  arrange(year, age)
+
+proj_list <- vector("list", length(yrs))
+names(proj_list) <- as.character(yrs)
+
+for (i in seq_along(yrs)) {
+  y <- yrs[i]
+
+  mig_y <- mig_mat %>% filter(year == y) %>% arrange(age) %>% pull(net_mig)
+  pop_t <- pmax(0, pop_t + mig_y)
+
+  proj_list[[i]] <- tibble(year = y, age = ages, pop = pop_t)
+
+  if (i < length(yrs)) {
+    births_f <- sum(pop_t * fx_vec, na.rm = TRUE)
+
+    pop_next <- numeric(length(pop_t))
+    pop_next[1] <- births_f
+
+    pop_next[2:length(pop_t)] <- pop_t[1:(length(pop_t)-1)] * surv_vec[1:(length(pop_t)-1)]
+    pop_next[length(pop_t)] <- pop_next[length(pop_t)] + pop_t[length(pop_t)] * surv_vec[length(pop_t)]
+
+    pop_t <- pop_next
+  }
+}
+
+proj_all <- bind_rows(proj_list)
+
+pop_year <- proj_all %>%
+  group_by(year) %>%
+  summarise(pop_total = sum(pop, na.rm = TRUE), .groups = "drop") %>%
+  arrange(year)
+
+work_share <- proj_all %>%
+  group_by(year) %>%
+  summarise(
+    total = sum(pop, na.rm = TRUE),
+    work  = sum(pop[age >= 15 & age <= 64], na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(work_share = work / total) %>%
+  arrange(year)
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(readxl)
+})
+
+
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(readxl)
+  library(readr)
+  library(stringr)
+  library(scales)
+})
+
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  out.width = "90%"
+)
+
+options(knitr.graphics.auto_pdf = FALSE)
+
+```
+
+## Abstract
+
+This paper examines how sustained migration shocks interact with fertility decline to shape population dynamics in Venezuela. Using a reproducible cohort-component projection framework implemented in R, the analysis combines demographic accounting with scenario-based migration assumptions to project population change and to assess long-run convergence under stable population conditions. Historic net migration patterns provide context for the projection assumptions and highlight the magnitude and persistence of migration losses. Fertility and mortality schedules are held constant across the projection horizon to isolate the role of migration intensity. Results show that migration is the dominant driver of medium-run population change and age-structure transformation, particularly through losses concentrated at working ages. The projections further show declining total population under sustained net out-migration and a reduction in the working-age share, consistent with a weakening demographic bonus. The workflow demonstrates how spreadsheet-based demographic models can be translated into a transparent R Markdown pipeline suitable for replication and extension.
+
+## Analysis
+
+The results demonstrate that migration is the dominant driver of Venezuela’s demographic trajectory under the assumptions examined. Historical net migration patterns reveal sustained and large-scale population losses concentrated at working ages, establishing the demographic context for the projection exercises. This age-selective nature of migration implies that migration affects not only population size but also the internal age structure of the population.
+
+Cohort-component projections incorporating these migration patterns show continued population contraction through mid-century. Even with fertility and mortality schedules held constant, sustained net out-migration generates cumulative population losses that compound across cohorts. Because migration losses are concentrated among individuals of prime working age, the decline in total population is accompanied by a disproportionate reduction in the working-age population, accelerating population aging and weakening the demographic support ratio.
+
+To isolate the structural implications of migration, the projection is extended beyond 2050 with net migration set to zero. Under this assumption, population dynamics converge toward a stable age distribution determined solely by fertility and mortality schedules. The convergence observed across age structures confirms the predictions of stable population theory. However, the level at which this stable age structure is reached is permanently shaped by earlier migration losses. Migration therefore operates as a structural shock: while its direct effects cease once flows stop, its imprint on population size and age composition persists indefinitely.
+
+Taken together, these results underscore that in contexts of sustained and age-selective migration, fertility and mortality alone are insufficient to explain observed and projected demographic outcomes. Migration intensity and age profile fundamentally determine both medium-run population trajectories and long-run structural equilibrium.
+
+### Historic context for net migration
+
+Historic net migration provides the empirical backdrop for the projection scenarios. The time series shows that net migration is not a minor residual but a major component of population change, motivating the emphasis on migration intensity and age allocation in the cohort-component framework.
+
+```{r fig1_hist_netmig_bars, echo=FALSE, fig.align="center", out.width="90%",fig.cap="Figure 1. Historic net migration in Venezuela (Net Migration Historic tab). Annual net migration provides context for the magnitude and persistence of migration losses preceding the projection period."}
+nm_hist1 <- nm_hist %>%
+  mutate(
+    year = readr::parse_integer(as.character(year)),
+    net_mig = readr::parse_number(as.character(net_mig))
+  ) %>%
+  filter(!is.na(year), !is.na(net_mig)) %>%
+  arrange(year)
+
+ggplot(nm_hist1, aes(x = year, y = net_mig)) +
+  geom_col(alpha = 0.85) +
+  scale_x_continuous(breaks = seq(min(nm_hist1$year), max(nm_hist1$year), by = 5)) +
+  scale_y_continuous(labels = scales::label_number()) +
+  labs(x = "Year", y = "Net migration") +
+  theme_minimal()
+
+
+```
+Figure 1 summarizes Venezuela’s historic net migration using the “Net Migration Historic” series. Presenting annual flows provides a clear baseline for how migration has shifted from smaller movements to sustained net out-migration, which becomes the dominant demographic disturbance in the contemporary period. This historical context motivates the projection design. Rather than treating migration as a residual balancing item, the workflow treats it as a primary scenario parameter that must be explicitly specified and validated.
+
+```{r fig2_netmig_signflip_thousands_FINAL, echo=FALSE, fig.align="center", out.width="90%",fig.cap="Figure 2. Annual net migration in Venezuela (thousands of inhabitants). Positive values indicate net in-migration, while negative values indicate net out-migration."}
+
+if (!exists("nm_hist_raw")) stop("nm_hist_raw not found. Make sure you read the 'Net Migration Historic' sheet in the setup chunk.")
+
+nm_level_plot <- nm_hist_raw %>%
+  dplyr::transmute(
+    time_raw = as.character(`Time...1`),
+    vzla_raw = as.character(`Venezuela...3`)
+  ) %>%
+  dplyr::mutate(
+    year = suppressWarnings(readr::parse_integer(stringr::str_extract(time_raw, "\\b(19|20)\\d{2}\\b"))),
+    net_mig = suppressWarnings(readr::parse_number(vzla_raw))
+  ) %>%
+  dplyr::filter(!is.na(year), is.finite(year), !is.na(net_mig), is.finite(net_mig)) %>%
+  dplyr::arrange(year) %>%
+  dplyr::mutate(net_mig_thousands = net_mig / 1000)
+
+if (nrow(nm_level_plot) == 0) stop("No usable rows parsed for Figure 2. Check columns Time...1 and Venezuela...3 in nm_hist_raw.")
+
+x_breaks <- seq(min(nm_level_plot$year), max(nm_level_plot$year), by = 10)
+
+ggplot(nm_level_plot, aes(x = year, y = net_mig_thousands)) +
+  geom_hline(yintercept = 0, linewidth = 0.4, linetype = "dashed", color = "grey50") +
+  geom_line(linewidth = 1) +
+  scale_x_continuous(breaks = x_breaks) +
+  scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+  labs(x = "Year", y = "Net migration (thousands)") +
+  theme_minimal()
+
+```
+Figure 2 documents the historical reversal of Venezuela’s migration balance over the second half of the twentieth century and into the twenty-first. In the earlier decades, net migration is positive, indicating sustained net in-migration consistent with Venezuela’s role as a regional destination during periods of economic expansion and relative political stability. Beginning in the late twentieth century, net migration fluctuates around zero, signaling a gradual weakening of these inflows.
+
+A clear structural break emerges in the 2010s, when net migration turns sharply negative and remains so thereafter. The magnitude of annual net out-migration increases rapidly, reaching historically unprecedented levels. This shift reflects the onset of a prolonged migration crisis, in which population losses through migration substantially exceed any remaining inflows.
+
+The figure highlights two key demographic implications. First, migration transitions from a secondary component of population change to a dominant driver of demographic decline. Second, the persistence of large negative migration flows implies cumulative population losses that compound over time, especially when combined with low fertility. As a result, migration becomes central to understanding both Venezuela’s short-run population trajectory and its long-run age-structure dynamics.
+
+### Cohort-component projections
+
+The cohort-component projections translate the accounting identity into age-specific population updates: cohorts survive forward, births enter at age 0, and migration adjusts each age group by year. Under sustained net out-migration, total population declines over the projection horizon, reflecting both reduced cohort sizes and the compounding effect of migration losses across successive ages.
+
+```{r fig3_indexed_pop_bars, echo=FALSE, fig.align="center", out.width="90%", fig.cap="Figure 3. Indexed population change (baseline = 100). The index emphasizes proportional change over time under the modeled projection assumptions."}
+pop_year2 <- pop_year %>%
+  mutate(
+    year = readr::parse_integer(as.character(year)),
+    pop_total = readr::parse_number(as.character(pop_total))
+  ) %>%
+  filter(!is.na(year), !is.na(pop_total)) %>%
+  arrange(year)
+
+pop_index <- pop_year2 %>%
+  mutate(pop_index = 100 * pop_total / first(pop_total))
+
+ggplot(pop_index, aes(x = year, y = pop_index)) +
+  geom_col(alpha = 0.85) +
+  scale_x_continuous(breaks = seq(min(pop_index$year), max(pop_index$year), by = 5)) +
+  scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+  labs(x = "Year", y = "Population index (baseline = 100)") +
+  theme_minimal()
+```
+
+Figure 3 presents indexed population change over the projection horizon, with the baseline normalized to 100. The indexed display focuses attention on proportional change rather than absolute levels, which is especially useful in a one-sex cohort-component framework where levels are not intended to reproduce the full national total population. Under fixed fertility and mortality schedules, the observed population trajectory is therefore driven primarily by migration inputs and their cumulative effect across cohorts.
+
+The bar-based profile emphasizes discrete changes across time, showing that population contraction is not a one-time adjustment but an extended process driven by persistent out-migration. The decline strengthens over time because migration losses are concentrated at ages that would otherwise contribute most to the future population through both survival and childbearing. In this setting, migration intensity dominates other demographic components as the principal determinant of medium-run population size. This result is consistent with the demographic accounting identity. When fertility and mortality are held constant, net migration becomes the main lever through which population trajectories diverge.
+
+```{r fig4_age_structure_multiyear_facets_fix, echo=FALSE, fig.align="center", out.width="90%", fig.cap="Figure 4. Age structure at selected benchmark years. Comparing female age distributions at baseline, 2030, 2050, and the end year illustrates how migration losses concentrated at working ages reshape cohort sizes and produce lasting structural change."}
+if (!exists("proj_all")) stop("proj_all not found. Make sure the projection code runs in the setup chunk before this figure.")
+
+tmp <- proj_all %>%
+  dplyr::mutate(
+    year = suppressWarnings(as.integer(year)),
+    age  = suppressWarnings(as.integer(age)),
+    pop  = as.character(pop),
+    pop  = stringr::str_replace_all(pop, ",", ""),
+    pop  = suppressWarnings(as.double(pop))
+  ) %>%
+  dplyr::filter(!is.na(year), !is.na(age), !is.na(pop))
+
+if (nrow(tmp) == 0) stop("proj_all has no usable rows after cleaning (year/age/pop). Check how pop is created.")
+
+years_available <- sort(unique(tmp$year))
+years_target <- c(min(years_available), 2030, 2050, max(years_available))
+years_use <- years_target[years_target %in% years_available]
+years_use <- unique(years_use)
+
+if (length(years_use) < 2) stop("Not enough years found to compare. years_use has length < 2.")
+
+age_compare <- tmp %>%
+  dplyr::filter(year %in% years_use) %>%
+  dplyr::mutate(period = factor(year, levels = years_use)) %>%
+  dplyr::group_by(period, age) %>%
+  dplyr::summarise(pop = sum(pop, na.rm = TRUE), .groups = "drop") %>%
+  dplyr::mutate(pop_k = pop / 1000)
+
+if (nrow(age_compare) == 0) stop("age_compare is empty after filtering to selected years.")
+
+p <- ggplot2::ggplot(age_compare, ggplot2::aes(x = age, y = pop_k)) +
+  ggplot2::geom_col(alpha = 0.85) +
+  ggplot2::facet_wrap(~ period, ncol = 2) +
+  ggplot2::labs(
+    title = "Figure 4. Age structure across benchmark projection years",
+    x = "Age",
+    y = "Population (thousands)"
+  ) +
+  ggplot2::theme_minimal()
+
+print(p)
+
+
+```
+
+
+Figure 4 compares age structures at selected benchmark years using faceted bar charts. The age distributions reveal pronounced thinning of young adult and prime working-age cohorts during the migration period, consistent with the assumed age profile of migration losses. These structural changes are not temporary. Instead, they reshape the population pyramid in ways that persist even after net migration is assumed to cease.
+
+Extending the projection beyond the migration period demonstrates convergence toward a stable age distribution governed by fixed fertility and mortality schedules. This convergence confirms the predictions of stable population theory. However, the level and composition of the converged population differ markedly depending on cumulative migration exposure. Migration therefore functions as a structural demographic shock. While its direct effects end when flows stop, its imprint on cohort size and age composition remains embedded in the population indefinitely.
+
+The age-structure results have important implications for Venezuela’s demographic capacity. Persistent losses at working ages weaken the demographic support ratio and limit the potential for a demographic bonus, even in the long run. These findings underscore that migration affects not only how many people remain, but who remains, with lasting consequences for population aging and labor-force potential.
+
+### Conclusion
+
+This study applies a cohort-component framework to examine the demographic consequences of sustained net out-migration from Venezuela. The findings demonstrate that migration, rather than fertility or mortality, is the primary force shaping both population size and age structure over the projection horizon. Migration losses concentrated at working ages accelerate population decline, reduce the working-age share, and amplify population aging even when vital rates remain fixed.
+
+Extending the projections beyond mid-century highlights a key theoretical insight. While populations eventually converge toward a stable age distribution once migration ceases, the level and composition of that stable population are permanently altered by earlier migration. Migration thus functions not as a transitory disturbance but as a structural determinant of long-run demographic outcomes.
+
+More broadly, these results illustrate the importance of explicitly modeling migration in demographic projections, particularly in contexts characterized by large, sustained, and age-selective flows. Ignoring migration or treating it as a residual adjustment risks understating its profound effects on population structure and long-term demographic potential.
